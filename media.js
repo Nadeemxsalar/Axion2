@@ -50,6 +50,7 @@ function init(){
  async function probe(){
   drop();
   const url=curUrl,F=pl[pi];
+  if(window.axAdvOn&&/^blob:/.test(url))return;
   if(hls||dash||!url||st.classList.contains('web'))return;
   const lnk=/^https?:/.test(url),dg=m=>{axDiag.aud=m};dg('');
   if(lnk&&weak())return dg('skipped (data saver is on, 2G connection, or repeated buffering)');
@@ -107,6 +108,7 @@ function init(){
   if(Math.abs(v.currentTime-(A.m0+(A.ctx.currentTime-A.c0)*A.r))>.2)go()});
  ['loadstart','emptied'].forEach(n=>v.addEventListener(n,drop));
  addEventListener('axdelay',()=>on()&&go());
+ addEventListener('change',e=>{if(e.target&&e.target.id==='ax-eng-tg'&&e.target.checked)drop()});
  v.addEventListener('loadedmetadata',probe);
 
  /* while Web Audio plays, <video> stays muted; this keeps mute button, slider and M/arrow keys working */
@@ -327,6 +329,7 @@ function init(){
   }catch(e){if(my===tok)D('stopped: '+((e&&e.message)||e))}}
  async function scan(){
   const my=++tok,F=pl[pi],L=(...a)=>console.log('[Axion subs]',...a);
+  if(window.axAdvOn&&/^blob:/.test(curUrl))return;
   L('media.js v3 | file:',F&&F.name,'|',F&&F.type,'|',/^blob:/.test(curUrl)?'device file':'link');
   if(!/^blob:/.test(curUrl)||!F)return /^https?:/.test(curUrl)?scanLink(my,L):L('skipped: not a device file or link');
   const h=new Uint8Array(await F.slice(0,4).arrayBuffer());
@@ -339,6 +342,7 @@ function init(){
   if(!t.length)return R.T.length?say('Subtitles in this file are image-based (PGS/VobSub) and cannot be shown',6000):0;
   SB={t,cur:-1,C:R.C,sc:R.sc};btn.hidden=false;$('#scur').textContent='Off · '+t.length+' tracks';
   say('Subtitles found: '+t.map(lab).join(', ')+'. Tap CC to choose',6000)}
+ addEventListener('change',e=>{if(e.target&&e.target.id==='ax-eng-tg'&&e.target.checked)reset()});
  v.addEventListener('loadstart',reset);v.addEventListener('loadedmetadata',scan);
 }
 document.readyState==='loading'?document.addEventListener('DOMContentLoaded',init):init();
@@ -393,6 +397,7 @@ function init(){
  window.axSubStyle=()=>{el.qm.hidden=true;el.set.hidden=false;tb.click();showCtl()};
 
  function render(){
+  const cv=document.getElementById('ax-cv');if(cv&&!cv.hidden)return;
   ov.textContent='';let n=0;
   if(O.on)for(const t of v.textTracks){if(t.mode==='showing')t.mode='hidden';
    if(t.mode!=='hidden'||!t.activeCues)continue;
