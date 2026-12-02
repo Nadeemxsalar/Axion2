@@ -9,7 +9,7 @@ const http=require('http'),fs=require('fs'),path=require('path'),{pathToFileURL}
 const root=__dirname,port=+process.argv[2]||8000;
 const nf=path.join(root,'netlify','functions','proxy.mjs');
 const pf=['api/proxy.js','proxy.js'].map(f=>path.join(root,f)).find(f=>fs.existsSync(f));
-const MIME={'.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8','.mjs':'text/javascript; charset=utf-8','.css':'text/css',
+const MIME={'.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8','.mjs':'text/javascript; charset=utf-8','.wasm':'application/wasm','.css':'text/css',
  '.json':'application/json','.webmanifest':'application/manifest+json','.png':'image/png','.svg':'image/svg+xml','.ico':'image/x-icon',
  '.mp4':'video/mp4','.mkv':'video/x-matroska','.webm':'video/webm','.mp3':'audio/mpeg','.m4a':'audio/mp4','.vtt':'text/vtt'};
 
@@ -39,7 +39,16 @@ async function main(){
   fs.stat(fp,(e,st)=>{
    if(e||!st.isFile()){res.statusCode=404;return res.end('not found')}
    res.setHeader('Content-Type',MIME[path.extname(fp).toLowerCase()]||'application/octet-stream');
-   res.setHeader('Accept-Ranges','bytes');res.setHeader('Cache-Control','no-cache');
+   res.setHeader('Accept-Ranges','bytes');
+   /* Multi-thread WASM (SharedArrayBuffer) headers — credentialless keeps external links safe */
+   res.setHeader('Cross-Origin-Opener-Policy','same-origin');
+   res.setHeader('Cross-Origin-Embedder-Policy','credentialless');
+   if(p.startsWith('/vendor/')){
+    res.setHeader('Cross-Origin-Resource-Policy','same-origin');
+    res.setHeader('Cache-Control','public, max-age=31536000, immutable');
+   }else{
+    res.setHeader('Cache-Control','no-cache');
+   }
    if(p==='/sw.js')res.setHeader('Service-Worker-Allowed','/');
    let a=0,b=st.size-1;const m=/^bytes=(\d*)-(\d*)$/.exec(req.headers.range||'');
    if(m&&(m[1]||m[2])){
@@ -49,7 +58,7 @@ async function main(){
    res.setHeader('Content-Length',b-a+1);
    if(req.method==='HEAD')return res.end();
    const rs=fs.createReadStream(fp,{start:a,end:b});
-   rs.on('error',()=>res.destroy());res.on('close',()=>rs.destroy());rs.pipe(res)})
+   rs.on('error',()=>res.destroy());res.on('close',()=>res.destroy());rs.pipe(res)})
  }).listen(port,()=>console.log('Axion: http://localhost:'+port+'   (proxy: '+kind+')'));
 }
 main();

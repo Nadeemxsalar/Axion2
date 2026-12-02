@@ -1,22 +1,24 @@
-/* Axion engine.js: Advanced Engine (Default ON — toggleable in Settings > General).
-   Default ON, High-Quality Canvas, Fast-Seek Optimization, Fast MKV/MP4 Subs & AC3/DTS Boost. */
+/* Axion engine.js: 100% Offline Advanced Engine (Default ON — Settings > General).
+   Uses local /vendor/* (zero CDN), WebGL-ready canvas, delegates HEVC to /hevc.js,
+   fixes 0:00/paused UI sync, AC3/DTS 300% boost & instant MKV/MP4 subtitles. */
 (()=>{
 const KEY='axEngine';
-const MB='https://cdn.jsdelivr.net/npm/mediabunny@1.61.3/dist/bundles/mediabunny.min.mjs';
+const MB=new URL('/vendor/mediabunny.min.mjs',location.href).href;
 const DEC_EXT={
- ac3:'https://cdn.jsdelivr.net/npm/@mediabunny/ac3@1.66.2/dist/bundles/mediabunny-ac3.min.mjs',
- dts:'https://cdn.jsdelivr.net/npm/@mediabunny/dts@1.66.2/dist/bundles/mediabunny-dts.min.mjs'
+ ac3:new URL('/vendor/mediabunny-ac3.min.mjs',location.href).href,
+ dts:new URL('/vendor/mediabunny-dts.min.mjs',location.href).href
 };
 
-/* Default ON — user Settings se band karega tabhi OFF hoga */
 const getOn=()=>{try{return localStorage.getItem(KEY)!=='0'}catch{return true}};
 window.axAdvOn=getOn();
 
 let MBp=null;
 const extP={};
-const loadMB=()=>MBp||(MBp=import(MB));
+const loadMB=()=>MBp||(MBp=import(MB).catch(()=>{MBp=null;throw new Error('Missing /vendor/mediabunny.min.mjs')}));
 const loadExt=k=>extP[k]||(extP[k]=(async()=>{
- const code=(await (await fetch(DEC_EXT[k])).text()).replace(/from\s*(["'])mediabunny\1/g,'from"'+MB+'"');
+ const res=await fetch(DEC_EXT[k]);
+ if(!res.ok)throw new Error('HTTP '+res.status);
+ const code=(await res.text()).replace(/from\s*(["'])mediabunny\1/g,'from"'+MB+'"');
  const u=URL.createObjectURL(new Blob([code],{type:'text/javascript'}));
  try{const m=await import(u);(m.registerAc3Decoder||m.registerDtsDecoder)();return true}
  finally{URL.revokeObjectURL(u)}
@@ -106,7 +108,6 @@ async function mkvCueIndex(F,segStart,cp){
  return null;
 }
 
-/* Compact MP4/MOV embedded text subtitle (tx3g/text/sbtl) parser */
 async function readMp4Subs(F){
  const SZ=F.size;let p=0,moovPos=-1,moovSz=0;
  while(p+8<=SZ){
@@ -197,18 +198,20 @@ function init(){
  const pane=document.querySelector('#set .pane[data-p="g"]');
  if(!pane)return;
 
- /* ---- Inject toggle in Settings > General (matches settings-ui.js style) ---- */
+ document.head.insertAdjacentHTML('beforeend','<style>'+
+  '#stage.ax-adv-cv #aviz,#stage.ax-adv-cv .aviz,#stage.ax-adv-cv [id*="viz"]:not(#ax-cv),#stage.ax-adv-cv [class*="viz"]:not(#ax-cv){display:none!important}'+
+  '</style>');
+
  const ZAP='url("data:image/svg+xml,'+encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>')+'")';
  const row=document.createElement('label');
  row.className='it ic';
  row.style.setProperty('--ri',ZAP);
- row.innerHTML='<span>Advanced engine<small>All video formats, AC3/DTS boost &amp; fast subs</small></span><input type="checkbox" class="tg" id="ax-eng-tg">';
+ row.innerHTML='<span>Advanced engine<small>Offline MKV/HEVC, AC3/DTS boost &amp; fast subs</small></span><input type="checkbox" class="tg" id="ax-eng-tg">';
  const resumeRow=pane.querySelector('[data-k="resume"]')?.closest('.it');
  if(resumeRow)resumeRow.before(row);else pane.append(row);
  const tg=row.querySelector('#ax-eng-tg');
  tg.checked=window.axAdvOn;
 
- /* ---- Quick "Play with Advanced Engine" button on #err card ---- */
  const errRow=document.querySelector('#err .row');
  let tryBtn=null;
  if(errRow){
@@ -218,44 +221,58 @@ function init(){
   tryBtn.textContent='Play with Advanced Engine';
   tryBtn.hidden=true;
   errRow.prepend(tryBtn);
-  tryBtn.onclick=()=>{
-   setEngine(true,true);
-  };
+  tryBtn.onclick=()=>setEngine(true,true);
  }
 
- /* ---- High-Quality Canvas overlay for Mode B ---- */
- const cv=document.createElement('canvas');
- cv.id='ax-cv';
- cv.hidden=true;
- cv.style.cssText='position:absolute;inset:0;width:100%;height:100%;object-fit:contain;pointer-events:none;z-index:0;background:#000';
- v.after(cv);
- const ctx=cv.getContext('2d',{alpha:false,desynchronized:true});
-
- /* Keep Axion's Zoom, Pan, Rotate, Flip, Fit, Brightness/Contrast/Saturation synced to canvas */
+ /* Fresh canvas per session so WebCodecs (2D) & hevc.js (WebGL GPU) never clash */
+ let cv=null,ctx2d=null;
  const syncStyle=()=>{
+  if(!cv)return;
   cv.style.transform=v.style.transform;
   cv.style.filter=v.style.filter;
   cv.style.objectFit=v.style.objectFit||'contain';
  };
  new MutationObserver(syncStyle).observe(v,{attributes:true,attributeFilter:['style']});
 
- /* ---- Shared state ---- */
- let A=null; // Enhanced Web Audio state
- const CE={on:false,inp:null,vt:null,vs:null,dur:0,curT:0,paused:true,rate:1,vol:1,muted:false,gen:0,raf:0,clkAudio:false,clkT0:0,clkM0:0,dropped:0,total:0,file:null,vw:0,vh:0,seekTm:0};
+ function makeCanvas(w,h){
+  if(cv)cv.remove();
+  ctx2d=null;
+  cv=document.createElement('canvas');
+  cv.id='ax-cv';
+  cv.width=w;cv.height=h;
+  cv.style.cssText='position:absolute;inset:0;width:100%;height:100%;object-fit:contain;pointer-events:none;z-index:0;background:#000';
+  v.after(cv);
+  syncStyle();
+  return cv;
+ }
+ function get2d(){
+  if(!cv)return null;
+  if(!ctx2d){
+   ctx2d=cv.getContext('2d',{alpha:false,desynchronized:true});
+   if(ctx2d){ctx2d.imageSmoothingEnabled=true;ctx2d.imageSmoothingQuality='high'}
+  }
+  return ctx2d;
+ }
+
+ let A=null;
+ const CE={
+  on:false,inp:null,vt:null,vs:null,sw:null,rebuf:false,
+  dur:0,curT:0,paused:true,rate:1,vol:1,muted:false,
+  gen:0,raf:0,clkAudio:false,clkT0:0,clkM0:0,dropped:0,total:0,file:null,vw:0,vh:0,seekTm:0
+ };
  let SUB={active:false,t:[],cur:-1,kind:'',C:null,sc:1e6,tok:0,k:null,u:'',n:0,safe:0,ok:0,want:0,cues:[],extCues:[],wake:null};
- let internalLoad=false,hevcWarnedUrl='';
+ let internalLoad=false;
 
  const boostMul=()=>(+($('#boost')?.value||100))/100;
  const nowTime=()=>CE.on?CE.curT:(v.currentTime||0);
  const isPaused=()=>CE.on?CE.paused:v.paused;
  const curRate=()=>CE.on?CE.rate:(v.playbackRate||1);
 
- /* ---- Safari / Mobile AudioContext unlock ---- */
  const unlockAC=()=>{if(A&&A.ctx&&A.ctx.state==='suspended')A.ctx.resume().catch(()=>{})};
  ['pointerdown','keydown'].forEach(ev=>addEventListener(ev,unlockAC,{passive:true}));
 
  /* ============================================================================
-3. ENHANCED AUDIO ENGINE (300% Boost + AC3/E-AC3/DTS + Multi-Track + Fast Seek)
+3. ENHANCED AUDIO ENGINE (Local Offline AC3/DTS + 300% Boost + Fast Seek)
     ============================================================================ */
  const aGain=()=>{
   if(!A||!A.g)return;
@@ -284,8 +301,8 @@ function init(){
   });
   if(!need.size)return ok;
   for(const k of need){
-   say('Loading '+(k==='ac3'?'AC3':'DTS')+' decoder…',20000);
-   if(!await loadExt(k)){say('Could not load '+k.toUpperCase()+' decoder',5000);return ok}
+   say('Loading offline '+(k==='ac3'?'AC3':'DTS')+' decoder…',15000);
+   if(!await loadExt(k)){say('Missing /vendor/mediabunny-'+k+'.min.mjs',5000);return ok}
   }
   return Promise.all(tracks.map(x=>x.canDecode().catch(()=>false)));
  }
@@ -307,14 +324,14 @@ function init(){
   if(A.f0){
    const firstOk=ok.findIndex(Boolean);
    if(firstOk>=0){
-    aPick(firstOk);
+    aPick(firstOk,forceWeb);
     if(!forceWeb)say('Advanced audio: '+(t[firstOk].codec||'').toUpperCase(),3000);
    }
   }
   return true;
  }
 
- function aPick(i){
+ function aPick(i,skipStart){
   if(!A)return;aStop();
   if(i===0&&!A.f0&&!CE.on){
    const m=A.m,was=A.web;A.cur=0;A.web=false;
@@ -326,12 +343,13 @@ function init(){
   if(!A.web&&!CE.on)A.m=v.muted;
   A.cur=i;A.web=true;A.lv=v.volume;A.sink=new A.AB(A.t[i]);
   if(!CE.on)v.muted=true;
-  aGain();aGo();
+  aGain();
+  if(!skipStart)aGo();
  }
 
  async function aGo(){
   const a=A;if(!a||!a.web)return;aStop();
-  if(isPaused()||(!CE.on&&v.seeking))return;
+  if(isPaused()||CE.rebuf||(!CE.on&&v.seeking))return;
   const g=++a.gen;a.last=performance.now();
   try{
    await a.ctx.resume();
@@ -356,7 +374,6 @@ function init(){
   }
  }
 
- /* Debounced seek restart: lagatar skip karne par audio decoder choke nahi hota */
  const aOn=()=>!!(A&&A.web);
  let aSeekTm=0;
  const aGoFast=delay=>{
@@ -372,7 +389,6 @@ function init(){
  });
  addEventListener('axdelay',()=>{if(aOn())aGo()});
 
- /* Wire #boost slider (100%–300%) into Advanced Web Audio */
  $('#boost')?.addEventListener('input',e=>{
   if(!window.axAdvOn||(!aOn()&&!CE.on))return;
   e.stopImmediatePropagation();
@@ -380,7 +396,6 @@ function init(){
   say('Boost '+e.target.value+'%');
  },true);
 
- /* Sync volume/mute changes while Web Audio plays on native video */
  const origVol=v.onvolumechange;
  v.onvolumechange=e=>{
   if(!window.axAdvOn||!aOn()||CE.on)return origVol&&origVol.call(v,e);
@@ -390,7 +405,6 @@ function init(){
   $('#vol').value=A.m?0:v.volume;
  };
 
- /* Hook Axion's audio track menu (audSrc / setAud) */
  const baseAudSrc=window.audSrc,baseSetAud=window.setAud;
  window.audSrc=()=>{
   if(window.axAdvOn&&A&&(A.t.length>1||A.f0)){
@@ -440,7 +454,6 @@ function init(){
   }
  }
 
- /* Render subtitles into Axion's own #sov overlay during Canvas Mode */
  function renderCanvasSubs(){
   const ov=document.getElementById('sov');if(!ov)return;
   let show=true;try{show=JSON.parse(localStorage.axionSub).on!==false}catch{}
@@ -499,7 +512,6 @@ function init(){
    return say('Subtitles: '+lbl+' ('+cues.length+' lines)',2500);
   }
 
-  /* MKV live playhead streaming */
   SUB.want=1;SUB.n=0;SUB.ok=0;
   if(SUB.wake)SUB.wake();
   if(!CE.on){
@@ -519,7 +531,6 @@ function init(){
   const h=new Uint8Array(await F.slice(0,12).arrayBuffer());
   if(my!==SUB.tok)return;
 
-  /* Case A: MKV / WebM — fast header + Cues index + instant-wake playhead follower */
   if(h[0]===0x1A&&h[1]===0x45&&h[2]===0xDF&&h[3]===0xA3){
    let head=null;
    const res=await readMkv(F,()=>my===SUB.tok&&!head,p=>{head=p},null,4<<20);
@@ -583,7 +594,6 @@ function init(){
    return;
   }
 
-  /* Case B: MP4 / M4V / MOV embedded text subtitles */
   if(String.fromCharCode(h[4],h[5],h[6],h[7])==='ftyp'){
    const tracks=await readMp4Subs(F).catch(()=>[]);
    if(my!==SUB.tok||!tracks.length)return;
@@ -594,7 +604,6 @@ function init(){
   }
  }
 
- /* External subtitle support while in Canvas Mode */
  $('#sub')?.addEventListener('change',async e=>{
   if(!CE.on)return;
   const f=e.target.files&&e.target.files[0];if(!f)return;
@@ -617,7 +626,7 @@ function init(){
  },true);
 
  /* ============================================================================
-5. MODE B: UNIVERSAL CANVAS + WEBCODECS VIDEO RENDERER
+5. MODE B: UNIVERSAL CANVAS (HARDWARE WEBCODECS + DEDICATED OFFLINE HEVC.JS)
     ============================================================================ */
  function setClk(m0){
   CE.clkM0=m0;
@@ -626,20 +635,48 @@ function init(){
  }
 
  function ceClock(){
-  if(CE.paused)return CE.curT;
+  if(CE.paused||CE.rebuf)return CE.curT;
   const dt=(CE.clkAudio&&A&&A.ctx)?(A.ctx.currentTime-CE.clkT0):((performance.now()-CE.clkT0)/1000);
   const t=CE.clkM0+Math.max(0,dt)*CE.rate;
   return CE.dur>0?Math.min(CE.dur,t):Math.max(0,t);
  }
 
  function ceDrawSample(smp){
+  const ctx=get2d();if(!ctx||!cv)return;
   if(typeof smp.draw==='function')smp.draw(ctx,0,0,cv.width,cv.height);
   else if(typeof smp.toVideoFrame==='function'){const vf=smp.toVideoFrame();ctx.drawImage(vf,0,0,cv.width,cv.height);vf.close()}
   else if(smp.canvas)ctx.drawImage(smp.canvas,0,0,cv.width,cv.height);
  }
 
+ function ceSyncUI(){
+  if(!CE.on)return;
+  $('#pp').innerHTML=CE.paused?PL:PA;
+  st.classList.toggle('paused',CE.paused);
+  const m=CE.muted||!CE.vol;
+  $('#mt').innerHTML=m?I.off:I.on;
+  $('#vol').value=m?0:CE.vol;
+  paint(CE.curT,CE.dur,true);
+ }
+
  async function ceRunVideo(startT){
   const gen=++CE.gen;
+  if(CE.sw){
+   CE.rebuf=true;
+   el.spin.hidden=false;
+   if(A&&A.web)aStop();
+   await CE.sw.start(startT,CE.paused?1:10);
+   if(gen!==CE.gen||!CE.on)return;
+   CE.rebuf=false;
+   CE.sw.draw(cv,CE.curT,true);
+   el.spin.hidden=true;
+   ceSyncUI();
+   if(!CE.paused){
+    setClk(CE.curT);
+    if(A&&A.web)aGo();
+    if(!CE.raf)CE.raf=requestAnimationFrame(ceTick);
+   }
+   return;
+  }
   if(!CE.vs)return;
   let drewFirst=false;
   try{
@@ -653,6 +690,7 @@ function init(){
      smp.close&&smp.close();
      drewFirst=true;
      el.spin.hidden=true;
+     ceSyncUI();
      if(CE.paused)return;
      continue;
     }
@@ -672,37 +710,58 @@ function init(){
   }
  }
 
+ async function ceAutoRebuffer(){
+  if(!CE.on||!CE.sw||CE.rebuf||CE.paused)return;
+  const gen=CE.gen;
+  CE.rebuf=true;
+  CE.curT=ceClock();
+  if(A&&A.web)aStop();
+  el.spin.hidden=false;
+  await CE.sw.waitFrames(8,2200);
+  if(gen!==CE.gen||!CE.on)return;
+  CE.rebuf=false;
+  el.spin.hidden=true;
+  ceSyncUI();
+  if(!CE.paused){
+   setClk(CE.curT);
+   if(A&&A.web)aGo();
+   if(!CE.raf)CE.raf=requestAnimationFrame(ceTick);
+  }
+ }
+
  function ceTick(){
   CE.raf=0;if(!CE.on)return;
-  if(!CE.paused){
+  if(!CE.paused&&!CE.rebuf){
    CE.curT=ceClock();
    if(CE.dur>0&&CE.curT>=CE.dur-0.05){
-    if(S.loop){ceSeek(0);return}
+    if(S.loop){ceSeek(0,false);return}
     cePause();
     if(pl.length>1)playIdx(pi+1);
     return;
    }
   }
+  if(CE.sw&&!CE.rebuf){
+   const r=CE.sw.draw(cv,CE.curT,CE.paused);
+   CE.dropped+=r.dropped;
+   if(r.needBuffer){ceAutoRebuffer();return}
+  }
   if(!st.classList.contains('scrub'))paint(CE.curT,CE.dur,false);
   renderCanvasSubs();
-  if(!CE.paused)CE.raf=requestAnimationFrame(ceTick);
- }
-
- function ceSyncUI(){
-  $('#pp').innerHTML=CE.paused?PL:PA;
-  st.classList.toggle('paused',CE.paused);
-  const m=CE.muted||!CE.vol;
-  $('#mt').innerHTML=m?I.off:I.on;
-  $('#vol').value=m?0:CE.vol;
-  paint(CE.curT,CE.dur,true);
+  if(!CE.paused&&!CE.rebuf)CE.raf=requestAnimationFrame(ceTick);
  }
 
  function cePlay(){
   if(!CE.on)return;
   clearTimeout(CE.seekTm);
   CE.paused=false;
-  setClk(CE.curT);
+  if(CE.sw)CE.sw.setPaused(false);
   ceSyncUI();
+  if(CE.sw){
+   if(!CE.sw.hasFirst()){ceRunVideo(CE.curT);return}
+   if(!CE.rebuf){setClk(CE.curT);if(A&&A.web)aGo();if(!CE.raf)CE.raf=requestAnimationFrame(ceTick)}
+   return;
+  }
+  setClk(CE.curT);
   if(A&&A.web)aGo();
   ceRunVideo(CE.curT);
   if(!CE.raf)CE.raf=requestAnimationFrame(ceTick);
@@ -713,12 +772,13 @@ function init(){
   clearTimeout(CE.seekTm);
   CE.curT=ceClock();
   CE.paused=true;
-  CE.gen++;
+  CE.rebuf=false;
+  if(CE.sw)CE.sw.setPaused(true);
+  else CE.gen++;
   if(A&&A.web)aStop();
   ceSyncUI();
  }
 
- /* Rapid-skip debounce in Canvas Mode so repeated Arrow taps don't choke the decoder */
  function ceSeek(t,debounce){
   if(!CE.on)return;
   CE.curT=Math.max(0,Math.min(CE.dur||0,t));
@@ -727,26 +787,31 @@ function init(){
   paint(CE.curT,CE.dur,true);
   renderCanvasSubs();
   CE.gen++;
+  CE.rebuf=false;
   if(A&&A.web)aStop();
   clearTimeout(CE.seekTm);
   const go=()=>{
    if(!CE.on)return;
    if(SUB.wake)SUB.wake();
+   if(CE.sw){ceRunVideo(CE.curT);return}
    if(CE.paused){ceRunVideo(CE.curT)}
    else{setClk(CE.curT);if(A&&A.web)aGo();ceRunVideo(CE.curT)}
   };
-  if(debounce)CE.seekTm=setTimeout(go,110);else go();
+  if(debounce)CE.seekTm=setTimeout(go,120);else go();
  }
 
  function ceStop(){
   if(!CE.on)return;
   clearTimeout(CE.seekTm);
-  CE.on=false;CE.gen++;
+  CE.on=false;CE.gen++;CE.rebuf=false;
   if(CE.raf){cancelAnimationFrame(CE.raf);CE.raf=0}
+  if(CE.sw){CE.sw.destroy();CE.sw=null}
   aDrop();subReset();
   try{CE.inp&&CE.inp.dispose&&CE.inp.dispose()}catch{}
   CE.inp=CE.vt=CE.vs=CE.file=null;
-  cv.hidden=true;v.style.visibility='';
+  st.classList.remove('ax-adv-cv');
+  if(cv){cv.remove();cv=null;ctx2d=null}
+  v.style.visibility='';
   const ov=document.getElementById('sov');if(ov){ov._axKey='';ov.textContent=''}
  }
 
@@ -755,40 +820,60 @@ function init(){
   el.spin.hidden=false;
   $('#err').hidden=true;st.classList.remove('failed');
   st.classList.add('has');el.empty.hidden=true;
-  say('Opening with Advanced Engine…',15000);
+  say('Opening with Offline Advanced Engine…',15000);
   try{
    const M=await loadMB();
    const inp=new M.Input({source:new M.BlobSource(F),formats:M.ALL_FORMATS});
-   const dur=(isFinite(v.duration)&&v.duration>0)?v.duration:await inp.computeDuration().catch(()=>0);
+   let dur=(isFinite(v.duration)&&v.duration>0)?v.duration:0;
+   if(!dur)dur=await inp.computeDuration().catch(()=>0);
    const vt=inp.getPrimaryVideoTrack?await inp.getPrimaryVideoTrack():(await inp.getVideoTracks())[0];
    if(!vt)throw new Error('No playable video track found in this file');
-   const canV=vt.canDecode?await vt.canDecode().catch(()=>true):true;
-   if(!canV)throw new Error('This browser cannot decode '+(vt.codec||'this video codec').toUpperCase());
+   const canV=vt.canDecode?await vt.canDecode().catch(()=>false):true;
+   const isHevc=/hevc|h265|hvc1|hev1/i.test(vt.codec||'');
+
+   if(!canV&&!isHevc){
+    throw new Error('This browser cannot decode '+(vt.codec||'this video codec').toUpperCase());
+   }
 
    const vw=vt.displayWidth||vt.codedWidth||1280,vh=vt.displayHeight||vt.codedHeight||720;
-   cv.width=vw;cv.height=vh;
-   ctx.imageSmoothingEnabled=true;
-   ctx.imageSmoothingQuality='high';
-   cv.hidden=false;
+   makeCanvas(vw,vh);
    v.style.visibility='hidden';
-   syncStyle();
+   st.classList.add('ax-adv-cv');
    st.classList.toggle('vert',vh>vw*1.1);
-   $('#bd').textContent=(vh>=4320?'8K ':vh>=2160?'4K ':'')+vw+'×'+vh+' · ADV';
 
-   /* Clear native <video> quietly so it doesn't fire errors */
+   /* Native <video> ko quietly clear karo taaki error/pause events UI na bigaadein */
    internalLoad=true;
    v.pause();v.removeAttribute('src');v.load();
-   setTimeout(()=>{internalLoad=false},50);
+   setTimeout(()=>{internalLoad=false;if(CE.on)ceSyncUI()},150);
 
    CE.on=true;CE.inp=inp;CE.vt=vt;CE.file=F;CE.dur=dur||0;CE.curT=Math.max(0,startT);
    CE.rate=+($('#sp')?.value||1);CE.vol=v.volume;CE.muted=v.muted;CE.paused=true;
    CE.dropped=0;CE.total=0;CE.vw=vw;CE.vh=vh;
-   CE.vs=M.VideoSampleSink?new M.VideoSampleSink(vt):new M.CanvasSink(vt);
+
+   if(!canV&&isHevc){
+    if(!window.axHevc)throw new Error('hevc.js not loaded — add <script src="/hevc.js" defer></script> to index.html');
+    CE.sw=await window.axHevc.create(vt,M,{
+     canvas:cv,
+     onFrameCount:()=>{CE.total++},
+     onFatal:(title,msg)=>{
+      ceStop();el.spin.hidden=true;
+      $('#eo').hidden=$('#ek').hidden=true;
+      $('#et').textContent=title;$('#em').textContent=msg;
+      $('#eh').textContent='Convert to H.264: ffmpeg -i in.mkv -c:v libx264 -c:a copy out.mkv';
+      $('#err').hidden=false;st.classList.add('failed');
+     }
+    });
+    $('#bd').textContent=(vh>=4320?'8K ':vh>=2160?'4K ':'')+vw+'×'+vh+' · '+(CE.sw.label||'SW HEVC');
+   }else{
+    get2d();
+    CE.vs=M.VideoSampleSink?new M.VideoSampleSink(vt):new M.CanvasSink(vt);
+    $('#bd').textContent=(vh>=4320?'8K ':vh>=2160?'4K ':'')+vw+'×'+vh+' · ADV';
+   }
 
    await setupAudio(inp,M,false,true);
    scanLocalSubs(F);
-   el.spin.hidden=true;
-   say('Advanced Engine active ('+(vt.codec||'video').toUpperCase()+')',3000);
+   ceSyncUI();
+   say((CE.sw?'Offline HEVC engine buffering…':'Advanced Engine active ('+(vt.codec||'video').toUpperCase()+')'),2500);
    if(autoPlay)cePlay();else{ceSyncUI();ceRunVideo(CE.curT)}
   }catch(e){
    ceStop();
@@ -802,7 +887,7 @@ function init(){
  }
 
  /* ============================================================================
-6. MODE A: FAST-TRACK HOOKS (Native Video + Upgraded Audio + Instant Subs)
+6. MODE A: FAST-TRACK HOOKS
     ============================================================================ */
  async function onNativeMeta(){
   if(!window.axAdvOn||CE.on)return;
@@ -816,20 +901,23 @@ function init(){
     const vt=inp.getPrimaryVideoTrack?await inp.getPrimaryVideoTrack():(await inp.getVideoTracks())[0];
     if(vt){
      const canV=vt.canDecode?await vt.canDecode().catch(()=>false):false;
-     if(canV){
-      const t=v.currentTime||0,p=!v.paused;
+     const isHevc=/hevc|h265|hvc1|hev1/i.test(vt.codec||'');
+     if(canV||isHevc){
+      const t=v.currentTime||0,p=!v.paused||t<1;
       try{inp.dispose&&inp.dispose()}catch{}
       startCanvasMode(F,t,p);
       return;
-     }else if(hevcWarnedUrl!==curUrl){
-      hevcWarnedUrl=curUrl;
-      say((vt.codec||'HEVC').toUpperCase()+' video not supported by this browser — playing audio & subtitles',6000);
      }
     }
    }
    await setupAudio(inp,M,true,false);
-  }catch(e){console.warn('[Axion Engine] audio probe:',e)}
+  }catch(e){console.warn('[Axion Engine] probe:',e)}
  }
+
+ /* Native <video> ke late pause/emptied events ko Canvas UI overwrite karne se roko */
+ ['pause','emptied','durationchange'].forEach(n=>v.addEventListener(n,()=>{
+  if(CE.on)setTimeout(()=>{if(CE.on)ceSyncUI()},0);
+ }));
 
  v.addEventListener('loadedmetadata',onNativeMeta);
  ['loadstart','emptied'].forEach(n=>v.addEventListener(n,()=>{
@@ -839,16 +927,12 @@ function init(){
   else{aDrop();subReset()}
  }));
 
- /* Intercept native <video> error on local files */
  const origOnErr=v.onerror;
  v.onerror=function(e){
   const F=pl[pi];
   if(internalLoad)return;
   if(/^blob:/.test(curUrl)&&F){
-   if(window.axAdvOn){
-    startCanvasMode(F,0,true);
-    return;
-   }
+   if(window.axAdvOn){startCanvasMode(F,0,true);return}
    if(tryBtn)tryBtn.hidden=false;
   }else if(tryBtn){
    tryBtn.hidden=true;
@@ -856,7 +940,6 @@ function init(){
   return origOnErr&&origOnErr.call(this,e);
  };
 
- /* Proactively use Canvas Mode for containers browsers never open natively */
  const ALWAYS_CANVAS=/\.(ts|m2ts|mts)$/i;
  const origPlayIdx=window.playIdx;
  if(typeof origPlayIdx==='function'){
@@ -864,15 +947,13 @@ function init(){
    if(tryBtn)tryBtn.hidden=true;
    const ret=origPlayIdx.apply(this,arguments);
    const F=pl[pi];
-   if(window.axAdvOn&&F&&ALWAYS_CANVAS.test(F.name)){
-    startCanvasMode(F,0,true);
-   }
+   if(window.axAdvOn&&F&&ALWAYS_CANVAS.test(F.name))startCanvasMode(F,0,true);
    return ret;
   };
  }
 
  /* ============================================================================
-7. STAGE CAPTURE BRIDGE (Controls, Scrub, Subtitles Menu, Keys in Canvas Mode)
+7. STAGE CAPTURE BRIDGE
     ============================================================================ */
  function openSubMenu(){
   el.set.hidden=true;
@@ -882,7 +963,6 @@ function init(){
   el.qm.hidden=false;
  }
 
- /* Capture clicks on #stage so we run BEFORE media.js & index.html when active */
  st.addEventListener('click',e=>{
   if(window.axAdvOn&&(SUB.active||CE.on)){
    if(e.target.closest('#ccb,#sbt,#sbt2')){e.stopImmediatePropagation();openSubMenu();return}
@@ -903,7 +983,9 @@ function init(){
   if(e.target.closest('#mt')){e.stopImmediatePropagation();CE.muted=!CE.muted;aGain();ceSyncUI();return}
   if(e.target.closest('#shot')){
    e.stopImmediatePropagation();
-   cv.toBlob(b=>{if(!b)return;const u=URL.createObjectURL(b),a=document.createElement('a');a.href=u;a.download='shot-'+fmt(CE.curT).replace(/:/g,'-')+'.png';a.click();setTimeout(()=>URL.revokeObjectURL(u),5000);say('Screenshot saved')});
+   const saveBlob=b=>{if(!b)return;const u=URL.createObjectURL(b),a=document.createElement('a');a.href=u;a.download='shot-'+fmt(CE.curT).replace(/:/g,'-')+'.png';a.click();setTimeout(()=>URL.revokeObjectURL(u),5000);say('Screenshot saved')};
+   if(CE.sw&&CE.sw.snapshot)CE.sw.snapshot(saveBlob);
+   else if(cv)cv.toBlob(saveBlob);
    return;
   }
   if(!e.target.closest('#ctl,#set,#qm,#empty,#stats,#err,#wb,#eg')){
@@ -912,7 +994,6 @@ function init(){
   }
  },true);
 
- /* Scrub bar bridge in Canvas Mode */
  let cDrag=false;
  const cBarT=e=>{const r=el.bar.getBoundingClientRect();return Math.max(0,Math.min(1,(e.clientX-r.left)/r.width))*(CE.dur||0)};
  st.addEventListener('pointerdown',e=>{
@@ -934,7 +1015,6 @@ function init(){
  addEventListener('pointerup',cEndDrag,true);
  addEventListener('pointercancel',cEndDrag,true);
 
- /* Volume & speed inputs in Canvas Mode */
  $('#vol')?.addEventListener('input',e=>{
   if(!CE.on)return;
   e.stopImmediatePropagation();CE.muted=false;CE.vol=+e.target.value;aGain();ceSyncUI();
@@ -942,7 +1022,7 @@ function init(){
  $('#sp')?.addEventListener('change',e=>{
   if(!CE.on)return;
   e.stopImmediatePropagation();CE.rate=+e.target.value;
-  if(!CE.paused){setClk(CE.curT);if(A&&A.web)aGo()}
+  if(!CE.paused&&!CE.rebuf){setClk(CE.curT);if(A&&A.web)aGo()}
   say(CE.rate+'x');
  },true);
  $('#sd')?.addEventListener('input',e=>{
@@ -950,7 +1030,6 @@ function init(){
   e.stopImmediatePropagation();sdel=+e.target.value;renderCanvasSubs();say('Subtitle delay '+sdel+'s');
  },true);
 
- /* Keyboard shortcuts in Canvas Mode */
  addEventListener('keydown',e=>{
   if(!CE.on||e.ctrlKey||e.metaKey||e.altKey)return;
   if(/INPUT|TEXTAREA|SELECT/.test(e.target.tagName)&&e.target.type!=='range')return;
@@ -963,7 +1042,7 @@ function init(){
   else if(k==='m'){e.preventDefault();e.stopImmediatePropagation();CE.muted=!CE.muted;aGain();ceSyncUI()}
   else if(k==='ArrowUp'){e.preventDefault();e.stopImmediatePropagation();CE.muted=false;CE.vol=Math.min(1,CE.vol+.05);aGain();ceSyncUI();say('Volume '+Math.round(CE.vol*100)+'%')}
   else if(k==='ArrowDown'){e.preventDefault();e.stopImmediatePropagation();CE.vol=Math.max(0,CE.vol-.05);aGain();ceSyncUI();say('Volume '+Math.round(CE.vol*100)+'%')}
-  else if(k==='>'||k==='<'){e.preventDefault();e.stopImmediatePropagation();const i=Math.min(SP.length-1,Math.max(0,SP.indexOf(CE.rate)+(k==='>'?1:-1)));CE.rate=SP[i];$('#sp').value=CE.rate;if(!CE.paused&&A&&A.web)aGo();say(CE.rate+'x')}
+  else if(k==='>'||k==='<'){e.preventDefault();e.stopImmediatePropagation();const i=Math.min(SP.length-1,Math.max(0,SP.indexOf(CE.rate)+(k==='>'?1:-1)));CE.rate=SP[i];$('#sp').value=CE.rate;if(!CE.paused&&!CE.rebuf&&A&&A.web)aGo();say(CE.rate+'x')}
   else if(k===','||k==='.'){e.preventDefault();e.stopImmediatePropagation();cePause();ceSeek(CE.curT+(k==='.'?1/30:-1/30),false)}
  },true);
 
@@ -979,11 +1058,8 @@ function init(){
   const F=pl[pi];
   if(!F)return;
   if(window.axAdvOn){
-   if(fromError||st.classList.contains('failed')||ALWAYS_CANVAS.test(F.name)){
-    startCanvasMode(F,0,true);
-   }else{
-    onNativeMeta();
-   }
+   if(fromError||st.classList.contains('failed')||ALWAYS_CANVAS.test(F.name))startCanvasMode(F,0,true);
+   else onNativeMeta();
   }else{
    const t=CE.on?CE.curT:(v.currentTime||0);
    const wasPlaying=!isPaused();

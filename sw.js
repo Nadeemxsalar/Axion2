@@ -1,6 +1,6 @@
-const V='axion-v19',DC='axion-dec-1',MB='https://cdn.jsdelivr.net/npm/mediabunny@1.61.3/dist/bundles/mediabunny.min.mjs',
- DEC=['https://cdn.jsdelivr.net/npm/@mediabunny/ac3@1.66.2/dist/bundles/mediabunny-ac3.min.mjs','https://cdn.jsdelivr.net/npm/@mediabunny/dts@1.66.2/dist/bundles/mediabunny-dts.min.mjs'], /* AC3/DTS audio decoders (~3 MB): kept in their own cache so an app update does not download them again */
- SHELL=['/','/index.html','/media.js','/features.js','/library.js','/settings-ui.js','/subs.js','/audioviz.js','/mobile.js','/engine.js','/manifest.webmanifest','/icon-192.png','/icon-512.png'],
+const V='axion-v22',DC='axion-dec-2',MB='/vendor/mediabunny.min.mjs',
+ DEC=['/vendor/mediabunny-ac3.min.mjs','/vendor/mediabunny-dts.min.mjs','/vendor/libde265.min.js'], /* local offline AC3/DTS/HEVC decoders: kept in their own cache so app updates do not re-cache them */
+ SHELL=['/','/index.html','/media.js','/features.js','/library.js','/settings-ui.js','/subs.js','/audioviz.js','/mobile.js','/hevc.js','/engine.js','/manifest.webmanifest','/icon-192.png','/icon-512.png'],
  CDN=/(^|\.)(cdnjs\.cloudflare\.com|cdn\.jsdelivr\.net)$/;
 let warmed=0;
 /* each file is saved on its own: one missing file (for example an icon) no longer stops the whole update from installing */
@@ -21,6 +21,9 @@ addEventListener('fetch',e=>{
   const net=fetch(r).then(x=>{if(x.ok){const y=x.clone();caches.open(V).then(c=>c.put('/index.html',y))}return x});
   e.waitUntil(net.catch(()=>0));
   e.respondWith(Promise.race([net,new Promise((_,j)=>setTimeout(j,2000))]).catch(()=>caches.match('/index.html').then(h=>h||net)));return}
+ /* local /vendor/* decoder files never change: cache-first for instant zero-request loading */
+ if(u.origin===location.origin&&u.pathname.startsWith('/vendor/')){
+  e.respondWith(caches.match(r).then(hit=>hit||fetch(r).then(x=>{if(x.ok){const y=x.clone();caches.open(DC).then(c=>c.put(r,y))}return x})));return}
  if(u.origin===location.origin){ /* own files: network first (always revalidated); if the network is slow use the cache, and still refresh it in the background */
   const net=fetch(r,{cache:'no-cache'}).then(x=>{if(x.ok){const y=x.clone();caches.open(V).then(c=>c.put(r,y))}return x});
   e.waitUntil(net.catch(()=>0));
