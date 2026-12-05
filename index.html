@@ -358,7 +358,7 @@ const slowNet=()=>{const c=navigator.connection;return stalls>1||!!(c&&(c.saveDa
 SP.forEach(x=>$('#sp').add(new Option(x+'x',x)));$('#sp').value=1;
 
 /* ---------- link parsing ---------- */
-const b64=s=>{try{s=s.replace(/ /g,'+').replace(/-/g,'+').replace(/_/g,'/');s+='='.repeat((4-s.length%4)%4);return new TextDecoder().decode(Uint8Array.from(atob(s),c=>c.charCodeAt(0)))}catch{return''}};
+const b64=s=>{try{s=s.trim().replace(/ /g,'+').replace(/-/g,'+').replace(/_/g,'/');s+='='.repeat((4-s.length%4)%4);return new TextDecoder('utf-8',{fatal:true}).decode(Uint8Array.from(atob(s),c=>c.charCodeAt(0)))}catch{return''}};
 const qh=s=>{s=String(s||'');const m=/(?:^|[^\d])(2160|1440|1080|720|576|480|360|240)p/i.exec(s);return m?+m[1]:/\b4k\b|\buhd\b/i.test(s)?2160:/\b8k\b/i.test(s)?4320:0};
 function snip(s){
  if(!/[<\[]/.test(s))return null;
@@ -374,13 +374,23 @@ function snip(s){
   info:i?i[1]+'×'+i[2]+' · '+i[3]:'',page:!(vs&&!f)&&!EXT.test(u)}}
 function parseLink(s){
  s=s.trim();const sn=snip(s);if(sn)s=sn.url;const o={url:s,...sn},H=/^https?:\/\//i;
- try{const u=new URL(s);
-  for(const k of['u','url','link','src','video']){const x=u.searchParams.get(k);if(!x)continue;
-   const d=H.test(x)?x:b64(x);
-   if(H.test(d)){o.url=d;const m=b64(u.searchParams.get('m')||''),n=b64(u.searchParams.get('t')||'');
-    if(/^(video|audio)\//.test(m))o.type=/matro/i.test(m)?'video/x-matroska':m;if(n)o.title=n;break}}
- }catch{}
- if(o.url===s&&/^[A-Za-z0-9+\/_-]{20,}={0,2}$/.test(s)){const d=b64(s);if(H.test(d))o.url=d}
+ if(/^[A-Za-z0-9+\/_-]{20,}={0,2}$/.test(o.url)){const d=b64(o.url);if(H.test(d))o.url=d}
+ for(let depth=0;depth<5;depth++){
+  let hit=false;
+  try{const u=new URL(o.url);
+   for(const k of['u','url','link','src','video']){let x=u.searchParams.get(k);if(!x)continue;
+    x=x.trim();if(!H.test(x)&&/^https?%3A%2F%2F/i.test(x)){try{x=decodeURIComponent(x)}catch{}}
+    const d=H.test(x)?x:b64(x);
+    if(H.test(d)&&d!==o.url){
+     o.url=d;
+     const rm=(u.searchParams.get('m')||'').trim(),rt=(u.searchParams.get('t')||'').trim();
+     const m=/^(video|audio)\//i.test(rm)?rm:b64(rm),n=b64(rt)||rt;
+     if(/^(video|audio)\//i.test(m))o.type=/matro/i.test(m)?'video/x-matroska':m;
+     if(n)o.title=n;
+     hit=true;break}}
+  }catch{}
+  if(!hit)break}
+ if(o.type||EXT.test(o.url))o.page=false;
  try{o.h=qh(o.title||decodeURIComponent(new URL(o.url).pathname))}catch{}
  if(o.h)o.q=o.h>=4320?'8K':o.h>=2160?'4K':o.h+'p';
  return o}
@@ -618,7 +628,7 @@ addEventListener('blur',endHold);
 v.onerror=()=>{const c=v.error&&v.error.code,b=/^blob:/.test(curUrl);
  if(!curUrl||c==1)return;
  if(c==2&&/^https?:/.test(curUrl)&&nr++<3){say('Net issue, retrying…',3000);const t=v.currentTime;return setTimeout(()=>load(curUrl,t,true,lastType),2500)}
- if(/^https?:/.test(curUrl)&&c==4&&!EXT.test(curUrl)){web(curUrl);return say('Not a video file, so opened as a web page',5000)}
+ if(/^https?:/.test(curUrl)&&c==4&&!lastType&&!EXT.test(curUrl)){web(curUrl);return say('Not a video file, so opened as a web page',5000)}
  if(c==2)return fail('Network problem','The connection dropped while loading the video.','Check your internet connection and try again.');
  if(c==3)return fail('Video could not be decoded','The file looks damaged, or this browser cannot decode its video codec (for example HEVC or AV1).','Try another quality, or convert it with ffmpeg.');
  fail(b?'This file format is not supported':'This link could not be played',b?'The browser cannot play this file. MKV containers, AC3/DTS audio and HEVC video are common causes.':'The link may have expired, be blocked by the site (403 or CORS), or point to a format the browser cannot play.',b?'Convert it with: ffmpeg -i in.mkv -c:v copy -c:a aac out.mp4':'Try again, open the link in a new tab, or paste a fresh link.')};
@@ -879,5 +889,5 @@ function unweb(){
 $('#wt').onclick=()=>window.open(curUrl,'_blank','noopener');
 $('#wx').onclick=()=>{unweb();pvReset();freeBlob('');curUrl='';st.classList.remove('has','vert');el.empty.hidden=false};
 
-if(/[?&](u|url|link|src|video)=/.test(location.search)){$('#url').value=location.href;syncPb();start()}
+if(/[?&](u|url|link|src|video)=/.test(location.search)){const p=parseLink(location.href);$('#url').value=location.href;syncPb();start();if(p.url&&p.url!==location.href){$('#url').value=p.url;syncPb()}}
 </script></body></html>
