@@ -1,4 +1,4 @@
-const V='axion-v22',DC='axion-dec-2',MB='/vendor/mediabunny.min.mjs',
+const V='axion-v29',DC='axion-dec-2',MB='/vendor/mediabunny.min.mjs',
  DEC=['/vendor/mediabunny-ac3.min.mjs','/vendor/mediabunny-dts.min.mjs','/vendor/libde265.min.js'], /* local offline AC3/DTS/HEVC decoders: kept in their own cache so app updates do not re-cache them */
  SHELL=['/','/index.html','/media.js','/features.js','/library.js','/settings-ui.js','/subs.js','/audioviz.js','/mobile.js','/hevc.js','/engine.js','/manifest.webmanifest','/icon-192.png','/icon-512.png'],
  CDN=/(^|\.)(cdnjs\.cloudflare\.com|cdn\.jsdelivr\.net)$/;
